@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Import Profit Projector</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=DM+Mono:wght@400;500&family=Playfair+Display:wght@700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/recharts/2.8.0/Recharts.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'DM Sans', sans-serif; }
+  input::-webkit-outer-spin-button, input::-webkit-inner-spin-button { -webkit-appearance: none; appearance: none; margin: 0; }
+  input[type=number] { -moz-appearance: textfield; appearance: textfield; }
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: rgba(128,128,128,0.3); border-radius: 3px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useMemo } = React;
+const { AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } = Recharts;
+
+const STORAGE_KEY = "profit-projector";
+
+const defaultScenario = {
+  name: "New Scenario",
+  vendorCost: 5,
+  sellingPrice: 8,
+  forwarderPricePerKg: 3,
+  yourPricePerKg: 5,
+  weightPerUnit: 0.5,
+  minLogisticsMargin: 1,
+  startingVolume: 10,
+  scalingMode: "auto",
+  manualVolumes: "10, 50, 100, 500, 1000, 5000",
+};
+
+function generateVolumes(scenario) {
+  if (scenario.scalingMode === "manual") {
+    return scenario.manualVolumes
+      .split(",")
+      .map(function(v) { return parseInt(v.trim()); })
+      .filter(function(v) { return !isNaN(v) && v > 0; })
+      .sort(function(a, b) { return a - b; });
+  }
+  var start = scenario.startingVolume || 10;
+  var volumes = [];
+  var v = start;
+  for (var i = 0; i < 8; i++) {
+    volumes.push(Math.round(v));
+    if (i < 2) v *= 5;
+    else if (i < 4) v *= 4;
+    else v *= 3;
+  }
+  return volumes;
+}
+
+function calculate(scenario) {
+  var volumes = generateVolumes(scenario);
+  var productMarginPerUnit = scenario.sellingPrice - scenario.vendorCost;
+  var logisticsMarginPerKg = Math.max(
+    scenario.yourPricePerKg - scenario.forwarderPricePerKg,
+    scenario.minLogisticsMargin
+  );
+  return volumes.map(function(units) {
+    var productProfit = productMarginPerUnit * units;
+    var totalWeight = units * scenario.weightPerUnit;
+    var logisticsProfit = logisticsMarginPerKg * totalWeight;
+    var totalProfit = productProfit + logisticsProfit;
+    return {
+      units: units,
+      label: units >= 1000 ? (units / 1000).toFixed(units >= 10000 ? 0 : 1) + "k" : "" + units,
+      productProfit: Math.round(productProfit * 100) / 100,
+      logisticsProfit: Math.round(logisticsProfit * 100) / 100,
+      totalProfit: Math.round(totalProfit * 100) / 100,
+    };
+  });
+}
+
+function formatUSD(val) {
+  if (val >= 1000000) return "$" + (val / 1000000).toFixed(1) + "M";
+  if (val >= 1000) return "$" + (val / 1000).toFixed(1) + "K";
+  return "$" + val.toFixed(2);
+}
+
+function CustomTooltip(props) {
+  var active = props.active, payload = props.payload, dark = props.dark;
+  if (!active || !payload || !payload.length) return null;
+  return React.createElement("div", {
+    style: {
+      background: dark ? "rgba(20,20,30,0.95)" : "rgba(255,255,255,0.97)",
+      border: "1px solid " + (dark ? "rgba(255,255,255,0.1)" : "rgba(0,0,0,0.08)"),
+      borderRadius: 10, padding: "12px 16px",
+      boxShadow: dark ? "0 8px 32px rgba(0,0,0,0.5)" : "0 8px 32px rgba(0,0,0,0.12)",
+      fontFamily: "'DM Sans', sans-serif", fontSize: 13,
+    }
+  },
+    React.createElement("div", { style: { fontWeight: 600, marginBottom: 6, color: dark ? "#fff" : "#111", fontSize: 14 } },
+      (payload[0] && payload[0].payload ? payload[0].payload.units : 0).toLocaleString() + " units"
+    ),
+    payload.map(function(p, i) {
+      return React.createElement("div", { key: i, style: { display: "flex", alignItems: "center", gap: 8, marginTop: 4 } },
+        React.createElement("div", { style: { width: 8, height: 8, borderRadius: "50%", background: p.color } }),
+        React.createElement("span", { style: { color: dark ? "#aaa" : "#666" } }, p.name + ":"),
+        React.createElement("span", { style: { fontWeight: 600, color: dark ? "#fff" : "#111" } }, formatUSD(p.value))
+      );
+    })
+  );
+}
+
+function InputField(props) {
+  var label = props.label, value = props.value, onChange = props.onChange;
+  var type = props.type || "number";
+  var step = props.step, min = props.min, suffix = props.suffix, dark = props.dark, fullWidth = props.fullWidth;
+
+  return (
+    <div style={{ flex: fullWidth ? "1 1 100%" : "1 1 calc(50% - 8px)", minWidth: 180 }}>
+      <label style={{
+        display: "block", fontSize: 11, fontWeight: 600, letterSpacing: "0.06em",
+        textTransform: "uppercase", color: dark ? "rgba(255,255,255,0.45)" : "rgba(0,0,0,0.4)",
+        marginBottom: 6, fontFamily: "'DM Sans', sans-serif",
+      }}>{label}</label>
+      <div style={{ position: "relative" }}>
+        <input
+          type={type} value={value}
+          onChange={function(e) { onChange(type === "number" ? parseFloat(e.target.value) || 0 : e.target.value); }}
+          step={step} min={min}
+          style={{
+            width: "100%", padding: "10px 14px", paddingRight: suffix ? 44 : 14,
+            borderRadius: 8, border: "1px solid " + (dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)"),
+            background: dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.02)",
+            color: dark ? "#fff" : "#111", fontSize: 15, fontFamily: "'DM Mono', monospace",
+            outline: "none", boxSizing: "border-box", transition: "border-color 0.2s",
+          }}
+          onFocus={function(e) { e.target.style.borderColor = dark ? "rgba(99,200,255,0.4)" : "rgba(0,100,200,0.3)"; }}
+          onBlur={function(e) { e.target.style.borderColor = dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)"; }}
+        />
+        {suffix && (
+          <span style={{
+            position: "absolute", right: 12, top: "50%", transform: "translateY(-50%)",
+            fontSize: 12, color: dark ? "rgba(255,255,255,0.3)" : "rgba(0,0,0,0.3)",
+            fontFamily: "'DM Sans', sans-serif", fontWeight: 500,
+          }}>{suffix}</span>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function App() {
+  var _dark = useState(true);
+  var dark = _dark[0], setDark = _dark[1];
+  var _scenarios = useState([]);
+  var scenarios = _scenarios[0], setScenarios = _scenarios[1];
+  var _activeIndex = useState(0);
+  var activeIndex = _activeIndex[0], setActiveIndex = _activeIndex[1];
+  var _showList = useState(false);
+  var showList = _showList[0], setShowList = _showList[1];
+  var _editingName = useState(false);
+  var editingName = _editingName[0], setEditingName = _editingName[1];
+  var _exportStatus = useState(null);
+  var exportStatus = _exportStatus[0], setExportStatus = _exportStatus[1];
+  var _loaded = useState(false);
+  var loaded = _loaded[0], setLoaded = _loaded[1];
+
+  useEffect(function() {
+    try {
+      var saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        var data = JSON.parse(saved);
+        if (data.scenarios && data.scenarios.length) setScenarios(data.scenarios);
+        else setScenarios([Object.assign({}, defaultScenario)]);
+        if (data.dark !== undefined) setDark(data.dark);
+        if (data.activeIndex !== undefined) setActiveIndex(data.activeIndex);
+      } else {
+        setScenarios([Object.assign({}, defaultScenario)]);
+      }
+    } catch (e) {
+      setScenarios([Object.assign({}, defaultScenario)]);
+    }
+    setLoaded(true);
+  }, []);
+
+  useEffect(function() {
+    if (loaded && scenarios.length > 0) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ scenarios: scenarios, dark: dark, activeIndex: activeIndex }));
+      } catch (e) {}
+    }
+  }, [scenarios, dark, activeIndex, loaded]);
+
+  var scenario = scenarios[activeIndex] || defaultScenario;
+  var data = useMemo(function() { return calculate(scenario); }, [
+    scenario.vendorCost, scenario.sellingPrice, scenario.forwarderPricePerKg,
+    scenario.yourPricePerKg, scenario.weightPerUnit, scenario.minLogisticsMargin,
+    scenario.startingVolume, scenario.scalingMode, scenario.manualVolumes
+  ]);
+
+  function update(key, val) {
+    setScenarios(function(prev) {
+      var next = prev.slice();
+      next[activeIndex] = Object.assign({}, next[activeIndex]);
+      next[activeIndex][key] = val;
+      return next;
+    });
+  }
+
+  function addScenario() {
+    var newS = Object.assign({}, defaultScenario, { name: "Scenario " + (scenarios.length + 1) });
+    setScenarios(function(prev) { return prev.concat([newS]); });
+    setActiveIndex(scenarios.length);
+    setShowList(false);
+  }
+
+  function deleteScenario(i) {
+    if (scenarios.length <= 1) return;
+    setScenarios(function(prev) { return prev.filter(function(_, idx) { return idx !== i; }); });
+    setActiveIndex(function(prev) { return Math.min(prev, scenarios.length - 2); });
+  }
+
+  function duplicateScenario(i) {
+    var copy = Object.assign({}, scenarios[i], { name: scenarios[i].name + " (copy)" });
+    setScenarios(function(prev) { return prev.concat([copy]); });
+    setActiveIndex(scenarios.length);
+    setShowList(false);
+  }
+
+  function exportCSV() {
+    var rows = [
+      ["Import Business Profit Projector - " + scenario.name],
+      [],
+      ["Input Variables"],
+      ["Vendor Cost (USD)", scenario.vendorCost],
+      ["Selling Price (USD)", scenario.sellingPrice],
+      ["Forwarder Price (USD/kg)", scenario.forwarderPricePerKg],
+      ["Your Price (USD/kg)", scenario.yourPricePerKg],
+      ["Weight per Unit (kg)", scenario.weightPerUnit],
+      ["Min Logistics Margin (USD/kg)", scenario.minLogisticsMargin],
+      [],
+      ["Volume Projections"],
+      ["Units", "Product Profit", "Logistics Profit", "Total Profit"],
+    ];
+    data.forEach(function(d) { rows.push([d.units, d.productProfit, d.logisticsProfit, d.totalProfit]); });
+    rows.push([]);
+    rows.push(["Summary"]);
+    rows.push(["Product Margin per Unit", scenario.sellingPrice - scenario.vendorCost]);
+    rows.push(["Logistics Margin per kg", Math.max(scenario.yourPricePerKg - scenario.forwarderPricePerKg, scenario.minLogisticsMargin)]);
+    rows.push(["Max Volume Projected", data[data.length - 1] ? data[data.length - 1].units : 0]);
+    rows.push(["Max Total Profit", data[data.length - 1] ? data[data.length - 1].totalProfit : 0]);
+
+    var csv = rows.map(function(r) { return r.join(","); }).join("\n");
+    var blob = new Blob([csv], { type: "text/csv" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = scenario.name.replace(/\s+/g, "_") + "_projection.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setExportStatus("exported");
+    setTimeout(function() { setExportStatus(null); }, 2500);
+  }
+
+  var productMarginPerUnit = scenario.sellingPrice - scenario.vendorCost;
+  var logisticsMarginPerKg = Math.max(
+    scenario.yourPricePerKg - scenario.forwarderPricePerKg,
+    scenario.minLogisticsMargin
+  );
+  var maxData = data[data.length - 1] || { productProfit: 0, logisticsProfit: 0, totalProfit: 0, units: 0 };
+
+  var bg = dark ? "#0a0a10" : "#f4f3f0";
+  var cardBg = dark ? "rgba(255,255,255,0.03)" : "rgba(255,255,255,0.85)";
+  var cardBorder = dark ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.06)";
+  var textPrimary = dark ? "#fff" : "#0a0a10";
+  var textSecondary = dark ? "rgba(255,255,255,0.5)" : "rgba(0,0,0,0.45)";
+  var accent1 = "#63c8ff";
+  var accent2 = "#a78bfa";
+  var accent3 = "#34d399";
+
+  if (!loaded) return null;
+
+  return (
+    <div style={{ minHeight: "100vh", background: bg, color: textPrimary, fontFamily: "'DM Sans', sans-serif", transition: "background 0.4s, color 0.4s" }}>
+
+      {/* Header */}
+      <div style={{
+        padding: "16px 24px", display: "flex", alignItems: "center", justifyContent: "space-between",
+        borderBottom: "1px solid " + cardBorder, position: "sticky", top: 0, zIndex: 100,
+        background: dark ? "rgba(10,10,16,0.92)" : "rgba(244,243,240,0.92)", backdropFilter: "blur(16px)",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{
+            width: 34, height: 34, borderRadius: 9,
+            background: "linear-gradient(135deg, " + accent1 + ", " + accent2 + ")",
+            display: "flex", alignItems: "center", justifyContent: "center", fontSize: 16,
+          }}>&#x1F4E6;</div>
+          <div>
+            <div style={{ fontSize: 15, fontWeight: 700, letterSpacing: "-0.01em" }}>Import Profit Projector</div>
+            <div style={{ fontSize: 11, color: textSecondary, marginTop: 1 }}>Model margins & scaling</div>
+          </div>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button onClick={function() { setShowList(!showList); }} style={{
+            padding: "7px 13px", borderRadius: 8, border: "1px solid " + cardBorder,
+            background: showList ? (dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)") : "transparent",
+            color: textPrimary, fontSize: 13, fontWeight: 500, cursor: "pointer", fontFamily: "inherit",
+            display: "flex", alignItems: "center", gap: 6,
+          }}>
+            &#9776; Scenarios ({scenarios.length})
+          </button>
+          <button onClick={exportCSV} style={{
+            padding: "7px 13px", borderRadius: 8, border: "none",
+            background: exportStatus ? accent3 : "linear-gradient(135deg, " + accent1 + ", " + accent2 + ")",
+            color: "#fff", fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+            display: "flex", alignItems: "center", gap: 6, transition: "all 0.3s",
+          }}>
+            {exportStatus ? "\u2713 Exported" : "\u2193 Export CSV"}
+          </button>
+          <button onClick={function() { setDark(!dark); }} style={{
+            width: 34, height: 34, borderRadius: 8, border: "1px solid " + cardBorder,
+            background: "transparent", color: textPrimary, fontSize: 15, cursor: "pointer",
+            display: "flex", alignItems: "center", justifyContent: "center",
+          }}>
+            {dark ? "\u2600" : "\uD83C\uDF19"}
+          </button>
+        </div>
+      </div>
+
+      <div style={{ maxWidth: 1280, margin: "0 auto", padding: "0 20px 60px" }}>
+
+        {/* Scenario List Panel */}
+        {showList && (
+          <div style={{
+            marginTop: 20, padding: 20, borderRadius: 14, border: "1px solid " + cardBorder,
+            background: cardBg, marginBottom: 8,
+          }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16 }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>Saved Scenarios</span>
+              <button onClick={addScenario} style={{
+                padding: "6px 14px", borderRadius: 7, border: "none", background: accent1,
+                color: "#000", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+              }}>+ New</button>
+            </div>
+            {scenarios.map(function(s, i) {
+              var d = calculate(s);
+              var mx = d[d.length - 1] || { totalProfit: 0, units: 0 };
+              return (
+                <div key={i} onClick={function() { setActiveIndex(i); setShowList(false); }} style={{
+                  display: "flex", alignItems: "center", justifyContent: "space-between",
+                  padding: "12px 14px", borderRadius: 10,
+                  background: i === activeIndex ? (dark ? "rgba(99,200,255,0.08)" : "rgba(99,200,255,0.1)") : "transparent",
+                  border: i === activeIndex ? "1px solid rgba(99,200,255,0.2)" : "1px solid transparent",
+                  cursor: "pointer", marginBottom: 4, transition: "all 0.15s",
+                }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: 14 }}>{s.name}</div>
+                    <div style={{ fontSize: 12, color: textSecondary, marginTop: 2 }}>
+                      Max profit: {formatUSD(mx.totalProfit)} at {mx.units.toLocaleString()} units
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button onClick={function(e) { e.stopPropagation(); duplicateScenario(i); }} style={{
+                      padding: "4px 8px", borderRadius: 5, border: "1px solid " + cardBorder,
+                      background: "transparent", color: textSecondary, fontSize: 11, cursor: "pointer", fontFamily: "inherit",
+                    }}>Copy</button>
+                    {scenarios.length > 1 && (
+                      <button onClick={function(e) { e.stopPropagation(); deleteScenario(i); }} style={{
+                        padding: "4px 8px", borderRadius: 5, border: "1px solid rgba(255,80,80,0.2)",
+                        background: "transparent", color: "#f66", fontSize: 11, cursor: "pointer", fontFamily: "inherit",
+                      }}>Del</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Scenario Name */}
+        <div style={{ marginTop: 24, marginBottom: 20, display: "flex", alignItems: "baseline", gap: 10 }}>
+          {editingName ? (
+            <input autoFocus value={scenario.name}
+              onChange={function(e) { update("name", e.target.value); }}
+              onBlur={function() { setEditingName(false); }}
+              onKeyDown={function(e) { if (e.key === "Enter") setEditingName(false); }}
+              style={{
+                fontSize: 28, fontWeight: 800, fontFamily: "'Playfair Display', serif",
+                background: "transparent", border: "none", borderBottom: "2px solid " + accent1,
+                color: textPrimary, outline: "none", width: "50%", minWidth: 200,
+              }}
+            />
+          ) : (
+            <h1 onClick={function() { setEditingName(true); }} style={{
+              fontSize: 28, fontWeight: 800, fontFamily: "'Playfair Display', serif",
+              cursor: "pointer", margin: 0, letterSpacing: "-0.02em",
+            }} title="Click to rename">
+              {scenario.name}
+            </h1>
+          )}
+          <span style={{ fontSize: 12, color: textSecondary, cursor: "pointer" }} onClick={function() { setEditingName(true); }}>{"\u270E"}</span>
+        </div>
+
+        {/* KPI Cards */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 24 }}>
+          {[
+            { label: "Product Margin", value: formatUSD(productMarginPerUnit), sub: "per unit", color: accent1 },
+            { label: "Logistics Margin", value: formatUSD(logisticsMarginPerKg), sub: "per kg", color: accent2 },
+            { label: "Max Product Profit", value: formatUSD(maxData.productProfit), sub: maxData.units.toLocaleString() + " units", color: accent1 },
+            { label: "Max Logistics Profit", value: formatUSD(maxData.logisticsProfit), sub: maxData.units.toLocaleString() + " units", color: accent2 },
+            { label: "Max Total Profit", value: formatUSD(maxData.totalProfit), sub: "combined", color: accent3 },
+          ].map(function(card, i) {
+            return (
+              <div key={i} style={{
+                padding: "16px 18px", borderRadius: 12, border: "1px solid " + cardBorder, background: cardBg,
+              }}>
+                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: "0.05em", textTransform: "uppercase", color: textSecondary, marginBottom: 8 }}>{card.label}</div>
+                <div style={{ fontSize: 22, fontWeight: 700, fontFamily: "'DM Mono', monospace", color: card.color, letterSpacing: "-0.02em" }}>{card.value}</div>
+                <div style={{ fontSize: 11, color: textSecondary, marginTop: 4 }}>{card.sub}</div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Side by side charts */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16, marginBottom: 20 }}>
+          {[
+            { title: "Product Markup Margin", dataKey: "productProfit", color: accent1, gid: "g1" },
+            { title: "Logistics Per-KG Margin", dataKey: "logisticsProfit", color: accent2, gid: "g2" },
+          ].map(function(chart) {
+            return (
+              <div key={chart.dataKey} style={{
+                padding: "20px 12px 12px", borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg,
+              }}>
+                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 14, paddingLeft: 8, display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ width: 10, height: 10, borderRadius: 3, background: chart.color }} />
+                  {chart.title}
+                </div>
+                <ResponsiveContainer width="100%" height={220}>
+                  <AreaChart data={data} margin={{ top: 5, right: 16, bottom: 5, left: 8 }}>
+                    <defs>
+                      <linearGradient id={chart.gid} x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={chart.color} stopOpacity={0.25} />
+                        <stop offset="95%" stopColor={chart.color} stopOpacity={0} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid strokeDasharray="3 3" stroke={dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.04)"} />
+                    <XAxis dataKey="label" tick={{ fill: textSecondary, fontSize: 11, fontFamily: "'DM Mono', monospace" }} axisLine={{ stroke: cardBorder }} tickLine={false} />
+                    <YAxis tickFormatter={formatUSD} tick={{ fill: textSecondary, fontSize: 11, fontFamily: "'DM Mono', monospace" }} axisLine={false} tickLine={false} width={60} />
+                    <Tooltip content={React.createElement(CustomTooltip, { dark: dark })} />
+                    <Area type="monotone" dataKey={chart.dataKey} stroke={chart.color} strokeWidth={2.5} fill={"url(#" + chart.gid + ")"} name={chart.title}
+                      dot={{ r: 3.5, fill: chart.color, stroke: dark ? "#0a0a10" : "#fff", strokeWidth: 2 }}
+                      activeDot={{ r: 6, stroke: chart.color, strokeWidth: 2, fill: dark ? "#0a0a10" : "#fff" }} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Combined Chart */}
+        <div style={{ padding: "20px 12px 12px", borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg, marginBottom: 24 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 14, paddingLeft: 8 }}>Combined Profit Growth</div>
+          <ResponsiveContainer width="100%" height={260}>
+            <AreaChart data={data} margin={{ top: 5, right: 16, bottom: 5, left: 8 }}>
+              <defs>
+                <linearGradient id="gT" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor={accent3} stopOpacity={0.2} />
+                  <stop offset="95%" stopColor={accent3} stopOpacity={0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.04)"} />
+              <XAxis dataKey="label" tick={{ fill: textSecondary, fontSize: 11, fontFamily: "'DM Mono', monospace" }} axisLine={{ stroke: cardBorder }} tickLine={false} />
+              <YAxis tickFormatter={formatUSD} tick={{ fill: textSecondary, fontSize: 11, fontFamily: "'DM Mono', monospace" }} axisLine={false} tickLine={false} width={60} />
+              <Tooltip content={React.createElement(CustomTooltip, { dark: dark })} />
+              <Legend wrapperStyle={{ fontSize: 12, fontFamily: "'DM Sans', sans-serif", paddingTop: 8 }} />
+              <Area type="monotone" dataKey="productProfit" stroke={accent1} strokeWidth={2} fill="transparent" name="Product Profit" dot={{ r: 3, fill: accent1 }} />
+              <Area type="monotone" dataKey="logisticsProfit" stroke={accent2} strokeWidth={2} fill="transparent" name="Logistics Profit" dot={{ r: 3, fill: accent2 }} />
+              <Area type="monotone" dataKey="totalProfit" stroke={accent3} strokeWidth={2.5} fill="url(#gT)" name="Total Profit" dot={{ r: 3.5, fill: accent3 }} />
+            </AreaChart>
+          </ResponsiveContainer>
+        </div>
+
+        {/* Input Section */}
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 16, marginBottom: 24 }}>
+          {/* Product */}
+          <div style={{ padding: 22, borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg }}>
+            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ width: 20, height: 20, borderRadius: 5, background: accent1 + "22", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>{"\uD83D\uDCB2"}</span>
+              Product Pricing
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+              <InputField label="Vendor Cost" value={scenario.vendorCost} onChange={function(v) { update("vendorCost", v); }} step={0.01} min={0} suffix="USD" dark={dark} />
+              <InputField label="Selling Price" value={scenario.sellingPrice} onChange={function(v) { update("sellingPrice", v); }} step={0.01} min={0} suffix="USD" dark={dark} />
+            </div>
+            {productMarginPerUnit <= 0 && (
+              <div style={{ marginTop: 10, padding: "8px 12px", borderRadius: 7, background: "rgba(255,80,80,0.1)", border: "1px solid rgba(255,80,80,0.15)", fontSize: 12, color: "#f66" }}>
+                {"\u26A0"} Selling price is at or below vendor cost - no product margin.
+              </div>
+            )}
+          </div>
+          {/* Logistics */}
+          <div style={{ padding: 22, borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg }}>
+            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ width: 20, height: 20, borderRadius: 5, background: accent2 + "22", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>{"\uD83D\uDEA2"}</span>
+              Logistics Pricing
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+              <InputField label="Forwarder $/kg" value={scenario.forwarderPricePerKg} onChange={function(v) { update("forwarderPricePerKg", v); }} step={0.01} min={0} suffix="$/kg" dark={dark} />
+              <InputField label="Your $/kg" value={scenario.yourPricePerKg} onChange={function(v) { update("yourPricePerKg", v); }} step={0.01} min={0} suffix="$/kg" dark={dark} />
+              <InputField label="Weight per Unit" value={scenario.weightPerUnit} onChange={function(v) { update("weightPerUnit", v); }} step={0.01} min={0.01} suffix="kg" dark={dark} />
+              <InputField label="Min Margin/kg" value={scenario.minLogisticsMargin} onChange={function(v) { update("minLogisticsMargin", v); }} step={0.01} min={0} suffix="$/kg" dark={dark} />
+            </div>
+            {(scenario.yourPricePerKg - scenario.forwarderPricePerKg) < scenario.minLogisticsMargin && (
+              <div style={{ marginTop: 10, padding: "8px 12px", borderRadius: 7, background: accent2 + "11", border: "1px solid " + accent2 + "22", fontSize: 12, color: accent2 }}>
+                {"\u2139"} Min margin threshold active: using ${scenario.minLogisticsMargin}/kg instead of ${(scenario.yourPricePerKg - scenario.forwarderPricePerKg).toFixed(2)}/kg
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Volume Scaling */}
+        <div style={{ padding: 22, borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg, marginBottom: 24 }}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 16, display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ width: 20, height: 20, borderRadius: 5, background: accent3 + "22", display: "inline-flex", alignItems: "center", justifyContent: "center", fontSize: 12 }}>{"\uD83D\uDCC8"}</span>
+            Volume Scaling
+          </div>
+          <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+            {["auto", "manual"].map(function(mode) {
+              return (
+                <button key={mode} onClick={function() { update("scalingMode", mode); }} style={{
+                  padding: "8px 18px", borderRadius: 7,
+                  border: "1px solid " + (scenario.scalingMode === mode ? accent3 : cardBorder),
+                  background: scenario.scalingMode === mode ? accent3 + "18" : "transparent",
+                  color: scenario.scalingMode === mode ? accent3 : textSecondary,
+                  fontSize: 13, fontWeight: 600, cursor: "pointer", fontFamily: "inherit",
+                  textTransform: "capitalize", transition: "all 0.15s",
+                }}>
+                  {mode}
+                </button>
+              );
+            })}
+          </div>
+          {scenario.scalingMode === "auto" ? (
+            <InputField label="Starting Volume (units)" value={scenario.startingVolume} onChange={function(v) { update("startingVolume", v); }} step={1} min={1} suffix="units" dark={dark} fullWidth={true} />
+          ) : (
+            <div>
+              <label style={{ display: "block", fontSize: 11, fontWeight: 600, letterSpacing: "0.06em", textTransform: "uppercase", color: textSecondary, marginBottom: 6 }}>
+                Volume Steps (comma-separated)
+              </label>
+              <input type="text" value={scenario.manualVolumes}
+                onChange={function(e) { update("manualVolumes", e.target.value); }}
+                placeholder="10, 50, 100, 500, 1000"
+                style={{
+                  width: "100%", padding: "10px 14px", borderRadius: 8,
+                  border: "1px solid " + (dark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.1)"),
+                  background: dark ? "rgba(255,255,255,0.04)" : "rgba(0,0,0,0.02)",
+                  color: textPrimary, fontSize: 15, fontFamily: "'DM Mono', monospace", outline: "none", boxSizing: "border-box",
+                }}
+              />
+            </div>
+          )}
+          <div style={{ marginTop: 12, fontSize: 12, color: textSecondary }}>
+            Volumes: {data.map(function(d) { return d.units.toLocaleString(); }).join(" \u2192 ")}
+          </div>
+        </div>
+
+        {/* Data Table */}
+        <div style={{ borderRadius: 14, border: "1px solid " + cardBorder, background: cardBg, overflow: "hidden" }}>
+          <div style={{ padding: "16px 22px", fontSize: 13, fontWeight: 700, borderBottom: "1px solid " + cardBorder }}>
+            Projection Table
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontFamily: "'DM Mono', monospace", fontSize: 13 }}>
+              <thead>
+                <tr>
+                  {["Units", "Total Weight (kg)", "Product Profit", "Logistics Profit", "Total Profit"].map(function(h) {
+                    return (
+                      <th key={h} style={{
+                        padding: "10px 16px", textAlign: "right", fontSize: 11, fontWeight: 600,
+                        letterSpacing: "0.04em", textTransform: "uppercase", color: textSecondary,
+                        borderBottom: "1px solid " + cardBorder, fontFamily: "'DM Sans', sans-serif",
+                      }}>{h}</th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody>
+                {data.map(function(row, i) {
+                  return (
+                    <tr key={i} style={{ background: i % 2 === 0 ? "transparent" : (dark ? "rgba(255,255,255,0.015)" : "rgba(0,0,0,0.015)") }}>
+                      <td style={{ padding: "10px 16px", textAlign: "right", fontWeight: 600 }}>{row.units.toLocaleString()}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", color: textSecondary }}>{(row.units * scenario.weightPerUnit).toLocaleString(undefined, { minimumFractionDigits: 1 })}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", color: accent1 }}>{formatUSD(row.productProfit)}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", color: accent2 }}>{formatUSD(row.logisticsProfit)}</td>
+                      <td style={{ padding: "10px 16px", textAlign: "right", color: accent3, fontWeight: 600 }}>{formatUSD(row.totalProfit)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.render(React.createElement(App), document.getElementById("root"));
+</script>
+</body>
+</html>
